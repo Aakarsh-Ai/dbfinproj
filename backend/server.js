@@ -1314,15 +1314,19 @@ app.get("/api/subscriptions/:userId", asyncHandler(async (req, res) => {
 
 app.post("/api/subscriptions", asyncHandler(async (req, res) => {
   const { userId = demoUserId, planName, paymentMethod = "Demo Payment" } = req.body;
+  const requestedMonths = Number(req.body.months || 1);
+  const months = Number.isFinite(requestedMonths) ? Math.min(Math.max(requestedMonths, 1), 12) : 1;
   const [plans] = await pool.query("SELECT * FROM subscription_plans WHERE plan_name = ?", [planName]);
 
   if (!plans.length) return res.status(400).json({ message: "Plan not found." });
 
   const plan = plans[0];
+  const durationDays = Number(plan.duration_days || 30) * months;
+  const amount = Number(plan.price || 0) * months;
   await pool.query(
     `INSERT INTO subscriptions (user_id, plan_id, start_date, end_date, payment_status, auto_renew)
      VALUES (?, ?, CURRENT_DATE, DATE_ADD(CURRENT_DATE, INTERVAL ? DAY), 'Active', TRUE)`,
-    [userId, plan.plan_id, plan.duration_days]
+    [userId, plan.plan_id, durationDays]
   );
 
   const [rows] = await pool.query(
@@ -1332,7 +1336,7 @@ app.post("/api/subscriptions", asyncHandler(async (req, res) => {
 
   await pool.query(
     "INSERT INTO payments (subscription_id, amount, payment_method, payment_status) VALUES (?, ?, ?, 'Success')",
-    [rows[0].subscription_id, plan.price, paymentMethod]
+    [rows[0].subscription_id, amount, paymentMethod]
   );
 
   res.status(201).json({ message: "Subscription updated." });

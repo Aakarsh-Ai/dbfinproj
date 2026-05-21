@@ -1464,7 +1464,7 @@ input {
 }
 
 .manage-plan-back {
-  margin-top: 0;
+  margin-top: 24px;
 }
 
 @media (max-width: 992px) {
@@ -3655,6 +3655,25 @@ button:disabled,
   font-size: 24px;
 }
 
+.payment-duration-control {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 24px;
+}
+
+.payment-duration-control label {
+  color: #4a5568;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.payment-duration-control p {
+  margin: 0;
+  color: var(--nt-muted);
+  font-size: 14px;
+}
+
 .payment-benefits-list {
   display: grid;
   gap: 12px;
@@ -3779,6 +3798,26 @@ button:disabled,
   color: var(--nt-text);
 }
 
+.target-progress-note {
+  margin: -4px 0 0;
+  color: var(--nt-muted);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.target-progress-note.below-target {
+  color: #2f855a;
+}
+
+.target-progress-note.over-target {
+  color: #b45309;
+}
+
+.target-progress-note.on-target {
+  color: #2f855a;
+}
+
 .water-log-controls {
   margin-top: 18px;
 }
@@ -3896,8 +3935,23 @@ button:disabled,
   border-color: rgba(107, 203, 119, 0.45);
 }
 
+.subscription-plan-card.recommended.active {
+  padding-top: 36px;
+}
+
 .subscription-plan-card.recommended::after {
-  content: "Best value";
+  content: "Best Value";
+  inset: auto;
+  top: 10px;
+  left: 24px;
+  z-index: 2;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #111827;
+  font-size: 12px;
+  font-weight: 800;
+  opacity: 1;
 }
 
 @media (max-width: 900px) {

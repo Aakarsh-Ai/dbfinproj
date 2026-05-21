@@ -236,6 +236,10 @@ function formatDate(dateValue) {
   });
 }
 
+function formatCurrency(amount) {
+  return `Rs. ${formatNumber(amount)}`;
+}
+
 function getLocalDateString(dateValue = new Date()) {
   const date = new Date(dateValue);
   const year = date.getFullYear();
@@ -432,8 +436,8 @@ async function loadDashboard() {
     renderDashboardPremiumPanels(dashboard);
     wireGatedLinks();
     document.getElementById("dashboardCaloriesNote").textContent = remaining >= 0
-      ? `${remaining} kcal remaining for today`
-      : `${Math.abs(remaining)} kcal above recommended intake`;
+      ? `${formatNumber(remaining)} kcal remaining. You can do it, keep going.`
+      : `${formatNumber(Math.abs(remaining))} kcal over taken today.`;
     document.getElementById("dashboardProgressFill").style.width = `${percentage}%`;
 
     const editBtn = document.getElementById("editCalorieTargetBtn");
@@ -716,6 +720,39 @@ function setProgress(id, value, target) {
   element.style.width = `${percentage}%`;
 }
 
+function renderTargetProgressNote(id, value, target, unit) {
+  const element = document.getElementById(id);
+  if (!element) return;
+
+  const currentValue = Number(value || 0);
+  const targetValue = Number(target || 0);
+  const difference = Math.round(Math.abs(targetValue - currentValue));
+  const motivationalLines = ["Keep doing.", "Don't quit.", "You can do it."];
+  const line = motivationalLines[Math.abs(id.length + Math.round(currentValue)) % motivationalLines.length];
+
+  element.classList.remove("over-target", "below-target", "on-target");
+
+  if (!targetValue) {
+    element.textContent = `Set a ${unit} target to track progress.`;
+    return;
+  }
+
+  if (currentValue > targetValue) {
+    element.textContent = `${formatNumber(difference)} ${unit} over the required amount.`;
+    element.classList.add("over-target");
+    return;
+  }
+
+  if (currentValue < targetValue) {
+    element.textContent = `${formatNumber(difference)} ${unit} below the required amount. ${line}`;
+    element.classList.add("below-target");
+    return;
+  }
+
+  element.textContent = `Target reached. Great consistency.`;
+  element.classList.add("on-target");
+}
+
 function renderPremiumPanelLock(panelId, featureKey) {
   const panel = document.getElementById(panelId);
   const rule = FEATURE_RULES[featureKey];
@@ -746,17 +783,18 @@ function renderPremiumPanelLock(panelId, featureKey) {
 
 function renderDashboardPremiumPanels(dashboard) {
   const macroValues = [
-    ["dashboardProtein", dashboard.proteinG, "dashboardProteinTarget", dashboard.proteinTarget, "dashboardProteinProgress"],
-    ["dashboardCarbs", dashboard.carbsG, "dashboardCarbsTarget", dashboard.carbsTarget, "dashboardCarbsProgress"],
-    ["dashboardFat", dashboard.fatG, "dashboardFatTarget", dashboard.fatTarget, "dashboardFatProgress"]
+    ["dashboardProtein", dashboard.proteinG, "dashboardProteinTarget", dashboard.proteinTarget, "dashboardProteinProgress", "dashboardProteinNote"],
+    ["dashboardCarbs", dashboard.carbsG, "dashboardCarbsTarget", dashboard.carbsTarget, "dashboardCarbsProgress", "dashboardCarbsNote"],
+    ["dashboardFat", dashboard.fatG, "dashboardFatTarget", dashboard.fatTarget, "dashboardFatProgress", "dashboardFatNote"]
   ];
 
-  macroValues.forEach(([valueId, value, targetId, target, progressId]) => {
+  macroValues.forEach(([valueId, value, targetId, target, progressId, noteId]) => {
     const valueElement = document.getElementById(valueId);
     const targetElement = document.getElementById(targetId);
     if (valueElement) valueElement.textContent = formatNumber(value);
     if (targetElement) targetElement.textContent = formatNumber(target);
     setProgress(progressId, value, target);
+    renderTargetProgressNote(noteId, value, target, "g");
   });
 
   const waterValue = document.getElementById("dashboardWaterMl");
@@ -764,6 +802,7 @@ function renderDashboardPremiumPanels(dashboard) {
   if (waterValue) waterValue.textContent = Math.round(dashboard.waterMl || 0);
   if (waterTarget) waterTarget.textContent = Math.round(dashboard.waterTargetMl || 2500);
   setProgress("dashboardWaterProgress", dashboard.waterMl, dashboard.waterTargetMl);
+  renderTargetProgressNote("dashboardWaterNote", dashboard.waterMl, dashboard.waterTargetMl, "ml");
 
   renderPremiumPanelLock("dashboardMacroCard", "advancedMacros");
   renderPremiumPanelLock("dashboardWaterCard", "water");
@@ -1350,7 +1389,7 @@ function normalizePlan(plan) {
     name,
     description: plan.description,
     durationDays: plan.duration_days,
-    price: `Rs. ${formatNumber(plan.price)}`,
+    price: formatCurrency(plan.price),
     rawPrice: Number(plan.price),
     benefits: plan.benefits || PLAN_FEATURES[name] || [],
     limits: plan.limits || {}
@@ -1377,9 +1416,10 @@ async function upgradeSubscription(planName) {
 }
 
 async function completeSubscriptionPayment(planName, paymentMethod) {
+  const months = Number(document.getElementById("paymentMonths")?.value || 1);
   await api("/api/subscriptions", {
     method: "POST",
-    body: JSON.stringify({ userId: getUserId(), planName, paymentMethod })
+    body: JSON.stringify({ userId: getUserId(), planName, paymentMethod, months })
   });
 }
 
@@ -1456,15 +1496,18 @@ document.querySelectorAll(".subscription-action-btn").forEach(button => {
 async function renewCurrentSubscription() {
   const { subscription } = await getSubscriptionState();
   if (!subscription) return;
-  await updateSubscription(subscription.subscription_id, { renewDays: subscription.duration_days || 30 });
+  const planName = subscription.plan_name || activePlanFromSubscription(subscription);
+  if (!planName || planName === "Free") {
+    window.location.href = "subscription.htm";
+    return;
+  }
+  localStorage.setItem("nutriTrackSelectedPlan", planName);
+  window.location.href = `payment.htm?plan=${encodeURIComponent(planName)}&mode=renew`;
 }
 
 const renewSubscriptionBtn = document.getElementById("renewSubscriptionBtn");
 if (renewSubscriptionBtn) {
-  renewSubscriptionBtn.addEventListener("click", async () => {
-    await renewCurrentSubscription();
-    await renderSubscriptionPage();
-  });
+  renewSubscriptionBtn.addEventListener("click", renewCurrentSubscription);
 }
 
 async function renderManagePlanPage() {
@@ -1509,10 +1552,7 @@ if (toggleAutoRenewBtn) {
 
 const manageRenewBtn = document.getElementById("manageRenewBtn");
 if (manageRenewBtn) {
-  manageRenewBtn.addEventListener("click", async () => {
-    await renewCurrentSubscription();
-    await renderManagePlanPage();
-  });
+  manageRenewBtn.addEventListener("click", renewCurrentSubscription);
 }
 
 renderSubscriptionPage().catch(error => setStatus("authStatus", error.message, true));
@@ -1522,6 +1562,32 @@ renderManagePlanPage().catch(error => setStatus("authStatus", error.message, tru
 
 let selectedPaymentMethod = "Card";
 let selectedCheckoutPlan = null;
+
+function getCheckoutMonths() {
+  const months = Number(document.getElementById("paymentMonths")?.value || 1);
+  return Number.isFinite(months) && months > 0 ? months : 1;
+}
+
+function checkoutTotal(plan = selectedCheckoutPlan) {
+  return Number(plan?.rawPrice || 0) * getCheckoutMonths();
+}
+
+function updatePaymentAmount() {
+  if (!selectedCheckoutPlan) return;
+
+  const months = getCheckoutMonths();
+  const total = checkoutTotal();
+  const amountText = formatCurrency(total);
+  const monthWord = months === 1 ? "month" : "months";
+
+  document.getElementById("paymentPlanPrice").textContent = amountText;
+  document.getElementById("paymentDurationNote").textContent =
+    selectedCheckoutPlan.rawPrice > 0
+      ? `${selectedCheckoutPlan.price} x ${months} ${monthWord} = ${amountText}`
+      : "Free plan activates without payment.";
+  document.getElementById("completePaymentBtn").textContent =
+    selectedCheckoutPlan.rawPrice > 0 ? `Pay ${amountText}` : "Activate Free Plan";
+}
 
 function getPlanFromUrl() {
   const params = new URLSearchParams(window.location.search);
@@ -1589,11 +1655,10 @@ async function renderPaymentPage() {
     localStorage.setItem("nutriTrackSelectedPlan", selectedCheckoutPlan.name);
     planNameElement.textContent = selectedCheckoutPlan.name;
     document.getElementById("paymentPlanDescription").textContent = selectedCheckoutPlan.description;
-    document.getElementById("paymentPlanPrice").textContent = selectedCheckoutPlan.price;
-    document.getElementById("completePaymentBtn").textContent =
-      selectedCheckoutPlan.rawPrice > 0 ? `Pay ${selectedCheckoutPlan.price}` : "Activate Free Plan";
     document.getElementById("paymentHeroStatus").textContent =
       selectedCheckoutPlan.rawPrice > 0 ? "Payment Required" : "No Payment Needed";
+    document.getElementById("paymentDurationControl")?.classList.toggle("hidden", selectedCheckoutPlan.rawPrice <= 0);
+    updatePaymentAmount();
 
     const benefitsList = document.getElementById("paymentBenefitsList");
     benefitsList.innerHTML = "";
@@ -1615,6 +1680,8 @@ async function renderPaymentPage() {
 document.querySelectorAll("[data-payment-methods] button").forEach(button => {
   button.addEventListener("click", () => showPaymentFields(button.dataset.method));
 });
+
+document.getElementById("paymentMonths")?.addEventListener("change", updatePaymentAmount);
 
 const cardNumberInput = document.getElementById("cardNumber");
 if (cardNumberInput) {
