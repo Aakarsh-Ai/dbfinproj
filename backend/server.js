@@ -29,6 +29,31 @@ function asyncHandler(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
 
+function calculateProteinTarget(profile) {
+  const weight = Number(profile.weight_kg || 65);
+  const age = Number(profile.age || 22);
+  const gender = profile.gender || "Other";
+  const activityLevel = profile.activity_level || "Moderate";
+  const goal = profile.goal || "Maintain";
+
+  let gramsPerKg = {
+    Sedentary: 0.9,
+    Moderate: 1.2,
+    Active: 1.6
+  }[activityLevel] || 1.2;
+
+  if (age >= 60) gramsPerKg += 0.2;
+  if (age < 18) gramsPerKg += 0.1;
+  if (goal === "Weight Loss") gramsPerKg += 0.2;
+  if (goal === "Gain") gramsPerKg += 0.15;
+  if (gender === "Male" && activityLevel !== "Sedentary") gramsPerKg += 0.05;
+  if (gender === "Female" && goal === "Weight Loss") gramsPerKg += 0.05;
+
+  gramsPerKg = Math.min(Math.max(gramsPerKg, 0.8), 2.0);
+
+  return Math.round(weight * gramsPerKg);
+}
+
 function calculateTargets(profile) {
   const weight = Number(profile.weight_kg || 65);
   const height = Number(profile.height_cm || 170);
@@ -49,10 +74,46 @@ function calculateTargets(profile) {
 
   return {
     calories,
-    protein: Math.round(weight * 1.2),
+    protein: calculateProteinTarget(profile),
     carbs: Math.round((calories * 0.5) / 4),
     fat: Math.round((calories * 0.27) / 9)
   };
+}
+
+function roundToNearest(value, step) {
+  return Math.round(value / step) * step;
+}
+
+function calculateWaterTarget(profile) {
+  const weight = Number(profile.weight_kg || 65);
+  const height = Number(profile.height_cm || 170);
+  const age = Number(profile.age || 22);
+  const gender = profile.gender || "Other";
+  const activityLevel = profile.activity_level || "Moderate";
+
+  const sexBaselineMl = gender === "Male" ? 2500 : gender === "Female" ? 2000 : 2250;
+  const weightBasedMl = weight * 35;
+  const bodySurfaceArea = Math.sqrt((Math.max(height, 100) * Math.max(weight, 30)) / 3600);
+  const bodySizeAdjustment = (bodySurfaceArea - 1.73) * 300;
+  const activityAdjustment = {
+    Sedentary: -150,
+    Moderate: 0,
+    Active: 500
+  }[activityLevel] || 0;
+  const ageAdjustment = age >= 60 ? -100 : age < 18 ? 150 : 0;
+
+  const estimatedMl = (weightBasedMl * 0.6) + (sexBaselineMl * 0.4) + bodySizeAdjustment + activityAdjustment + ageAdjustment;
+  const boundedMl = Math.min(Math.max(estimatedMl, 1200), 4500);
+
+  return roundToNearest(boundedMl, 50);
+}
+
+function resolveWaterTarget(profile) {
+  if (Number(profile?.water_target_is_custom) === 1 && Number(profile?.water_target_ml) > 0) {
+    return Number(profile.water_target_ml);
+  }
+
+  return calculateWaterTarget(profile || {});
 }
 
 const conditionGuidanceRules = [
@@ -302,6 +363,7 @@ async function ensureDemoUser() {
   await ensureColumn("user_profiles", "carbs_target_g", "INT DEFAULT NULL");
   await ensureColumn("user_profiles", "fat_target_g", "INT DEFAULT NULL");
   await ensureColumn("user_profiles", "water_target_ml", "INT DEFAULT 2500");
+  await ensureColumn("user_profiles", "water_target_is_custom", "BOOLEAN DEFAULT FALSE");
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS water_logs (
@@ -396,6 +458,64 @@ app.post("/api/auth/login", asyncHandler(async (req, res) => {
   res.json(rows[0]);
 }));
 
+app.post("/api/demo/reset", asyncHandler(async (_req, res) => {
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    await connection.query("DELETE FROM food_logs WHERE user_id = ?", [demoUserId]);
+    await connection.query("DELETE FROM water_logs WHERE user_id = ?", [demoUserId]);
+    await connection.query("DELETE FROM medical_records WHERE user_id = ?", [demoUserId]);
+    await connection.query("DELETE FROM nutrition_recommendations WHERE user_id = ?", [demoUserId]);
+    await connection.query("DELETE FROM subscriptions WHERE user_id = ?", [demoUserId]);
+    await connection.query(
+      `UPDATE user_profiles
+       SET age = 22,
+        gender = 'Other',
+        height_cm = 170,
+        weight_kg = 65,
+        activity_level = 'Moderate',
+        goal = 'Maintain',
+        daily_calorie_target = 2000,
+        protein_target_g = NULL,
+        carbs_target_g = NULL,
+        fat_target_g = NULL,
+        water_target_ml = ?,
+        water_target_is_custom = FALSE
+       WHERE user_id = ?`,
+      [calculateWaterTarget({ age: 22, gender: "Other", height_cm: 170, weight_kg: 65, activity_level: "Moderate" }), demoUserId]
+    );
+
+    const [plans] = await connection.query("SELECT plan_id, price, duration_days FROM subscription_plans WHERE plan_name = 'Premium'");
+    if (plans.length) {
+      const plan = plans[0];
+      const [subscriptionResult] = await connection.query(
+        `INSERT INTO subscriptions (user_id, plan_id, start_date, end_date, payment_status, auto_renew)
+         VALUES (?, ?, CURRENT_DATE, DATE_ADD(CURRENT_DATE, INTERVAL ? DAY), 'Active', TRUE)`,
+        [demoUserId, plan.plan_id, plan.duration_days || 30]
+      );
+      await connection.query(
+        "INSERT INTO payments (subscription_id, amount, payment_method, payment_status) VALUES (?, ?, 'Demo Payment', 'Success')",
+        [subscriptionResult.insertId, plan.price || 0]
+      );
+    }
+
+    await connection.commit();
+    res.json({
+      user_id: demoUserId,
+      full_name: "Demo User",
+      email: "demo@nutritrack.local",
+      message: "Demo account reset."
+    });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
 app.get("/api/profile/:userId", asyncHandler(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT u.user_id, u.full_name, u.email, p.age, p.gender, p.height_cm, p.weight_kg,
@@ -414,6 +534,7 @@ app.get("/api/profile/:userId", asyncHandler(async (req, res) => {
 app.put("/api/profile/:userId", asyncHandler(async (req, res) => {
   const profile = req.body;
   const targets = calculateTargets(profile);
+  const waterTargetMl = calculateWaterTarget(profile);
   const calorieTarget = (profile.daily_calorie_target && Number(profile.daily_calorie_target) > 0)
     ? Number(profile.daily_calorie_target)
     : targets.calories;
@@ -425,8 +546,8 @@ app.put("/api/profile/:userId", asyncHandler(async (req, res) => {
 
   await pool.query(
     `INSERT INTO user_profiles
-      (user_id, age, gender, height_cm, weight_kg, activity_level, goal, daily_calorie_target)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      (user_id, age, gender, height_cm, weight_kg, activity_level, goal, daily_calorie_target, water_target_ml, water_target_is_custom)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)
      ON DUPLICATE KEY UPDATE
       age = VALUES(age),
       gender = VALUES(gender),
@@ -434,7 +555,9 @@ app.put("/api/profile/:userId", asyncHandler(async (req, res) => {
       weight_kg = VALUES(weight_kg),
       activity_level = VALUES(activity_level),
       goal = VALUES(goal),
-      daily_calorie_target = VALUES(daily_calorie_target)`,
+      daily_calorie_target = VALUES(daily_calorie_target),
+      water_target_ml = VALUES(water_target_ml),
+      water_target_is_custom = FALSE`,
     [
       req.params.userId,
       profile.age || null,
@@ -443,7 +566,8 @@ app.put("/api/profile/:userId", asyncHandler(async (req, res) => {
       profile.weight_kg || null,
       profile.activity_level || "Moderate",
       profile.goal || "Maintain",
-      calorieTarget
+      calorieTarget,
+      waterTargetMl
     ]
   );
 
@@ -453,7 +577,7 @@ app.put("/api/profile/:userId", asyncHandler(async (req, res) => {
     [req.params.userId, calorieTarget, targets.protein, targets.carbs, targets.fat]
   );
 
-  res.json({ message: "Profile saved.", targets: { ...targets, calories: calorieTarget } });
+  res.json({ message: "Profile saved.", targets: { ...targets, calories: calorieTarget, waterMl: waterTargetMl } });
 }));
 
 app.patch("/api/profile/:userId/calories", asyncHandler(async (req, res) => {
@@ -469,9 +593,8 @@ app.patch("/api/profile/:userId/calories", asyncHandler(async (req, res) => {
 
   const [profileRows] = await pool.query("SELECT * FROM user_profiles WHERE user_id = ?", [req.params.userId]);
   const profile = profileRows[0] || {};
-  const weight = Number(profile.weight_kg || 65);
   
-  const protein = Math.round(weight * 1.2);
+  const protein = calculateProteinTarget(profile);
   const carbs = Math.round((Number(dailyCalorieTarget) * 0.5) / 4);
   const fat = Math.round((Number(dailyCalorieTarget) * 0.27) / 9);
 
@@ -529,7 +652,7 @@ app.patch("/api/profile/:userId/water-target", asyncHandler(async (req, res) => 
   }
 
   const [result] = await pool.query(
-    "UPDATE user_profiles SET water_target_ml = ? WHERE user_id = ?",
+    "UPDATE user_profiles SET water_target_ml = ?, water_target_is_custom = TRUE WHERE user_id = ?",
     [waterTargetMl, req.params.userId]
   );
 
@@ -1378,14 +1501,16 @@ app.get("/api/water-logs/:userId", asyncHandler(async (req, res) => {
     [req.params.userId, logDate]
   );
   const [profileRows] = await pool.query(
-    "SELECT water_target_ml FROM user_profiles WHERE user_id = ?",
+    `SELECT age, gender, height_cm, weight_kg, activity_level, water_target_ml, water_target_is_custom
+     FROM user_profiles
+     WHERE user_id = ?`,
     [req.params.userId]
   );
 
   res.json({
     date: logDate,
     totalMl: Number(rows[0]?.total_ml || 0),
-    targetMl: Number(profileRows[0]?.water_target_ml || 2500),
+    targetMl: resolveWaterTarget(profileRows[0] || {}),
     entries: Number(rows[0]?.entries || 0)
   });
 }));
@@ -1430,8 +1555,8 @@ app.get("/api/dashboard/:userId", asyncHandler(async (req, res) => {
   );
 
   const [profile] = await pool.query(
-    `SELECT daily_calorie_target, weight_kg, goal,
-      protein_target_g, carbs_target_g, fat_target_g, water_target_ml
+    `SELECT daily_calorie_target, age, gender, height_cm, weight_kg, activity_level, goal,
+      protein_target_g, carbs_target_g, fat_target_g, water_target_ml, water_target_is_custom
      FROM user_profiles
      WHERE user_id = ?`,
     [req.params.userId]
@@ -1456,10 +1581,10 @@ app.get("/api/dashboard/:userId", asyncHandler(async (req, res) => {
 
   const row = summary[0];
   const recommended = profile[0]?.daily_calorie_target || 2000;
-  const proteinTarget = Number(profile[0]?.protein_target_g) || Math.round(Number(profile[0]?.weight_kg || 65) * 1.2);
+  const proteinTarget = Number(profile[0]?.protein_target_g) || calculateProteinTarget(profile[0] || {});
   const carbsTarget = Number(profile[0]?.carbs_target_g) || Math.round((recommended * 0.5) / 4);
   const fatTarget = Number(profile[0]?.fat_target_g) || Math.round((recommended * 0.27) / 9);
-  const waterTargetMl = Number(profile[0]?.water_target_ml) || 2500;
+  const waterTargetMl = resolveWaterTarget(profile[0] || {});
 
   const [waterRows] = await pool.query(
     `SELECT COALESCE(SUM(intake_ml), 0) AS total_ml

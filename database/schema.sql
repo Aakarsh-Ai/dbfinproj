@@ -35,6 +35,7 @@ CREATE TABLE user_profiles (
   carbs_target_g INT DEFAULT NULL,
   fat_target_g INT DEFAULT NULL,
   water_target_ml INT DEFAULT 2500,
+  water_target_is_custom BOOLEAN DEFAULT FALSE,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_profiles_user FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
 );

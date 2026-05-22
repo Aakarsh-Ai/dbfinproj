@@ -302,9 +302,19 @@ if (authSubmitBtn) {
 const demoBtn = document.querySelector(".demo");
 
 if (demoBtn) {
-  demoBtn.addEventListener("click", () => {
-    setUser({ user_id: DEMO_USER_ID, full_name: "Demo User" });
-    window.location.href = "dashboard.htm";
+  demoBtn.addEventListener("click", async () => {
+    try {
+      demoBtn.disabled = true;
+      setStatus("authStatus", "Resetting demo account...");
+      localStorage.removeItem("nutriTrackSelectedPlan");
+      currentAccess = null;
+      const user = await api("/api/demo/reset", { method: "POST" });
+      setUser(user);
+      window.location.href = "dashboard.htm";
+    } catch (error) {
+      demoBtn.disabled = false;
+      setStatus("authStatus", error.message, true);
+    }
   });
 }
 
@@ -334,7 +344,8 @@ async function loadProfile() {
     document.getElementById("profileAge").value = profile.age || "";
     document.getElementById("profileHeight").value = profile.height_cm || "";
     document.getElementById("profileWeight").value = profile.weight_kg || "";
-    if (document.getElementById("profileCalorieTarget") && profile.daily_calorie_target) {
+    const hasCompletedProfile = Boolean(profile.age && profile.height_cm && profile.weight_kg);
+    if (document.getElementById("profileCalorieTarget") && hasCompletedProfile && profile.daily_calorie_target) {
       document.getElementById("profileCalorieTarget").value = profile.daily_calorie_target;
     }
 
@@ -800,7 +811,7 @@ function renderDashboardPremiumPanels(dashboard) {
   const waterValue = document.getElementById("dashboardWaterMl");
   const waterTarget = document.getElementById("dashboardWaterTarget");
   if (waterValue) waterValue.textContent = Math.round(dashboard.waterMl || 0);
-  if (waterTarget) waterTarget.textContent = Math.round(dashboard.waterTargetMl || 2500);
+  if (waterTarget) waterTarget.textContent = Math.round(dashboard.waterTargetMl || 0);
   setProgress("dashboardWaterProgress", dashboard.waterMl, dashboard.waterTargetMl);
   renderTargetProgressNote("dashboardWaterNote", dashboard.waterMl, dashboard.waterTargetMl, "ml");
 
